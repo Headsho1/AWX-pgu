@@ -1,0 +1,104 @@
+---
+# Legt auf den Clients einen Schüler-Account an und installiert Visual Studio Code.
+#
+# Variablen (im Job Template unter "Variables" oder per Survey änderbar):
+#   schueler_user:     Benutzername              (Standard: schueler)
+#   schueler_passwort: Passwort des Accounts      (PFLICHT – wird nicht im Repository gespeichert)
+#   passwort_neu_setzen: true = Passwort auch bei bestehendem Account neu setzen
+- name: Schüler-Account anlegen und Visual Studio Code installieren
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars:
+    schueler_user: "schueler"
+    passwort_neu_setzen: false
+
+  tasks:
+    - name: Prüfen, ob ein Passwort übergeben wurde
+      ansible.builtin.assert:
+        that:
+          - schueler_passwort is defined
+          - schueler_passwort | length >= 8
+        fail_msg: >-
+          Kein gültiges Passwort angegeben. Bitte im Job Template unter "Variables"
+          schueler_passwort setzen (mindestens 8 Zeichen).
+
+    # ------------------------------------------------------------------
+    #  Schüler-Account
+    # ------------------------------------------------------------------
+    - name: Schüler-Account anlegen (ohne Admin-Rechte)
+      ansible.builtin.user:
+        name: "{{ schueler_user }}"
+        comment: "Schueler"
+        shell: /bin/bash
+        create_home: true
+        groups: ""
+        append: false
+      register: schueler_account
+
+    - name: Passwort setzen
+      ansible.builtin.command: chpasswd
+      args:
+        stdin: "{{ schueler_user }}:{{ schueler_passwort }}"
+      no_log: true
+      when: schueler_account.changed or passwort_neu_setzen | bool
+
+    - name: Sicherstellen, dass der Schüler KEINE sudo-Rechte hat
+      ansible.builtin.command: "gpasswd -d {{ schueler_user }} sudo"
+      register: sudo_remove
+      changed_when: sudo_remove.rc == 0
+      failed_when: false
+
+    # ------------------------------------------------------------------
+    #  Visual Studio Code (offizielles Microsoft-Repository)
+    # ------------------------------------------------------------------
+    - name: Benötigte Pakete installieren
+      ansible.builtin.apt:
+        name:
+          - ca-certificates
+          - apt-transport-https
+        state: present
+        update_cache: true
+
+    - name: Ordner für Repository-Schlüssel anlegen
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: "0755"
+
+    - name: Microsoft-Signaturschlüssel herunterladen
+      ansible.builtin.get_url:
+        url: https://packages.microsoft.com/keys/microsoft.asc
+        dest: /etc/apt/keyrings/packages.microsoft.asc
+        mode: "0644"
+
+    - name: VS-Code-Repository eintragen
+      ansible.builtin.apt_repository:
+        repo: >-
+          deb [arch=amd64,arm64,armhf signed-by=/etc/apt/keyrings/packages.microsoft.asc]
+          https://packages.microsoft.com/repos/code stable main
+        filename: vscode
+        state: present
+
+    - name: Visual Studio Code installieren
+      ansible.builtin.apt:
+        name: code
+        state: present
+        update_cache: true
+      environment:
+        DEBIAN_FRONTEND: noninteractive
+
+    # ------------------------------------------------------------------
+    #  Ergebnis
+    # ------------------------------------------------------------------
+    - name: VS-Code-Version ermitteln
+      ansible.builtin.command: "dpkg-query -W -f=${Version} code"
+      register: code_version
+      changed_when: false
+
+    - name: Zusammenfassung
+      ansible.builtin.debug:
+        msg:
+          - "Account: {{ schueler_user }} ({{ 'neu angelegt' if schueler_account.changed else 'war schon vorhanden' }})"
+          - "VS Code: {{ code_version.stdout }}"

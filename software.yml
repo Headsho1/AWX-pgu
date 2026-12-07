@@ -1,0 +1,50 @@
+---
+# Installiert oder entfernt Software zentral auf allen Clients.
+#
+# Die Programme werden im Job Template unter "Variables" angegeben, z. B.:
+#   software_installieren:
+#     - gimp
+#     - vlc
+#   software_entfernen:
+#     - thunderbird
+#
+# Es können alle Pakete aus den Paketquellen von Linux Mint/Ubuntu verwendet werden.
+- name: Software zentral verwalten
+  hosts: all
+  become: true
+  gather_facts: false
+
+  vars:
+    software_installieren: []
+    software_entfernen: []
+
+  tasks:
+    - name: Prüfen, ob mindestens ein Programm angegeben wurde
+      ansible.builtin.assert:
+        that: (software_installieren | length > 0) or (software_entfernen | length > 0)
+        fail_msg: >-
+          Es wurde keine Software angegeben. Bitte im Job Template unter "Variables"
+          software_installieren und/oder software_entfernen setzen.
+
+    - name: Software installieren
+      ansible.builtin.apt:
+        name: "{{ software_installieren }}"
+        state: present
+        update_cache: true
+      environment:
+        DEBIAN_FRONTEND: noninteractive
+      when: software_installieren | length > 0
+
+    - name: Software entfernen
+      ansible.builtin.apt:
+        name: "{{ software_entfernen }}"
+        state: absent
+        purge: true
+        autoremove: true
+      when: software_entfernen | length > 0
+
+    - name: Zusammenfassung
+      ansible.builtin.debug:
+        msg:
+          - "Installiert: {{ software_installieren | join(', ') if software_installieren else '-' }}"
+          - "Entfernt:    {{ software_entfernen | join(', ') if software_entfernen else '-' }}"

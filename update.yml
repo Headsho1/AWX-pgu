@@ -1,0 +1,79 @@
+---
+# Spielt alle verfügbaren Updates auf den Clients ein.
+#
+# Variablen (im Job Template unter "Variables" änderbar):
+#   auto_reboot: true  = Client bei Bedarf automatisch neu starten (Standard)
+#                false = nur melden, dass ein Neustart nötig ist
+#
+# Jeder Lauf wird zusätzlich auf dem Client in /var/log/awx-updates.log protokolliert.
+- name: Linux-Clients aktualisieren
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars:
+    auto_reboot: true
+    update_logdatei: /var/log/awx-updates.log
+
+  tasks:
+    - name: Paketlisten aktualisieren (apt update)
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 0
+
+    - name: Verfügbare Updates ermitteln
+      ansible.builtin.command: apt list --upgradable
+      register: upgradable
+      changed_when: false
+
+    - name: Liste der verfügbaren Updates aufbereiten
+      ansible.builtin.set_fact:
+        update_liste: "{{ upgradable.stdout_lines | select('search', '/') | list }}"
+
+    - name: Paketnamen für das Protokoll ermitteln
+      ansible.builtin.set_fact:
+        update_pakete: "{{ update_liste | map('split', '/') | map('first') | list }}"
+
+    - name: Verfügbare Updates anzeigen
+      ansible.builtin.debug:
+        msg: "{{ update_liste if update_liste | length > 0 else 'Keine Updates verfügbar – System ist aktuell.' }}"
+
+    - name: Updates installieren (apt dist-upgrade)
+      ansible.builtin.apt:
+        upgrade: dist
+        autoremove: true
+        autoclean: true
+      environment:
+        DEBIAN_FRONTEND: noninteractive
+      when: update_liste | length > 0
+
+    - name: Prüfen, ob ein Neustart nötig ist
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: reboot_required
+
+    - name: Update-Lauf auf dem Client protokollieren
+      ansible.builtin.lineinfile:
+        path: "{{ update_logdatei }}"
+        create: true
+        mode: "0644"
+        insertafter: EOF
+        line: >-
+          {{ ansible_date_time.date }} {{ ansible_date_time.time }} |
+          {{ update_pakete | length }} Paket(e) aktualisiert |
+          Neustart nötig: {{ 'ja' if reboot_required.stat.exists else 'nein' }} |
+          {{ update_pakete | join(', ') if update_pakete | length > 0 else 'System war aktuell' }}
+
+    - name: Hinweis zum Neustart
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'Neustart erforderlich' ~ (' – wird jetzt durchgeführt.' if auto_reboot | bool else ' – bitte manuell neu starten.')
+             if reboot_required.stat.exists else 'Kein Neustart erforderlich.' }}
+
+    - name: Neustart durchführen (falls nötig)
+      ansible.builtin.reboot:
+        msg: "Neustart nach Updates durch Ansible AWX"
+        reboot_timeout: 600
+      when:
+        - reboot_required.stat.exists
+        - auto_reboot | bool

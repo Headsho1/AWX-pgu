@@ -1,0 +1,73 @@
+---
+# Erstellt einen Bericht über den Patchstand aller Clients, ohne etwas zu verändern.
+# Zeigt je Client: Betriebssystem, Kernel, offene Updates (davon Sicherheitsupdates),
+# ob ein Neustart aussteht und wann zuletzt Updates eingespielt wurden.
+# Am Ende folgt eine Zusammenfassung, welche Clients nicht auf dem aktuellen Stand sind.
+- name: Patchstand der Linux-Clients prüfen
+  hosts: all
+  become: true
+  gather_facts: true
+
+  tasks:
+    - name: Paketlisten aktualisieren (nur lesen, nichts installieren)
+      ansible.builtin.apt:
+        update_cache: true
+      changed_when: false
+
+    - name: Offene Updates ermitteln
+      ansible.builtin.command: apt list --upgradable
+      register: upgradable
+      changed_when: false
+
+    - name: Prüfen, ob ein Neustart aussteht
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: reboot_required
+
+    - name: Zeitpunkt des letzten Update-Laufs ermitteln
+      ansible.builtin.shell: |
+        set -o pipefail
+        zgrep -h '^Start-Date' /var/log/apt/history.log* 2>/dev/null | sort | tail -n1 | cut -d' ' -f2-
+      args:
+        executable: /bin/bash
+      register: letztes_update
+      changed_when: false
+      failed_when: false
+
+    - name: Patchstand zusammenstellen
+      ansible.builtin.set_fact:
+        patch_offen: "{{ upgradable.stdout_lines | select('search', '/') | list | length | int }}"
+        patch_sicherheit: "{{ upgradable.stdout_lines | select('search', '-security') | list | length | int }}"
+        patch_neustart: "{{ reboot_required.stat.exists | bool }}"
+        patch_letztes: "{{ letztes_update.stdout | default('unbekannt', true) }}"
+
+    - name: Patchstand je Client anzeigen
+      ansible.builtin.debug:
+        msg:
+          - "System:          {{ ansible_distribution }} {{ ansible_distribution_version }}"
+          - "Kernel:          {{ ansible_kernel }}"
+          - "Offene Updates:  {{ patch_offen }} (davon Sicherheitsupdates: {{ patch_sicherheit }})"
+          - "Neustart offen:  {{ 'ja' if patch_neustart | bool else 'nein' }}"
+          - "Letztes Update:  {{ patch_letztes }}"
+
+    - name: Zusammenfassung über alle Clients
+      ansible.builtin.debug:
+        msg:
+          - "Geprüfte Clients: {{ ansible_play_hosts | length }}"
+          - "Aktuell (keine offenen Updates, kein Neustart): {{ aktuell | length }}"
+          - "Nicht aktuell: {{ nicht_aktuell | length }} {{ nicht_aktuell if nicht_aktuell | length > 0 else '' }}"
+          - "Verwendete Kernel-Versionen: {{ kernel_versionen }}"
+      vars:
+        nicht_aktuell: >-
+          {{ ansible_play_hosts
+             | map('extract', hostvars)
+             | selectattr('patch_offen', 'defined')
+             | selectattr('patch_offen', 'gt', 0)
+             | map(attribute='inventory_hostname') | list
+             | union(ansible_play_hosts | map('extract', hostvars)
+                     | selectattr('patch_neustart', 'defined')
+                     | selectattr('patch_neustart', 'equalto', true)
+                     | map(attribute='inventory_hostname') | list) }}
+        aktuell: "{{ ansible_play_hosts | difference(nicht_aktuell) }}"
+        kernel_versionen: "{{ ansible_play_hosts | map('extract', hostvars, 'ansible_kernel') | unique | list }}"
+      run_once: true
